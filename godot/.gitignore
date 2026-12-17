@@ -1,0 +1,6 @@
+# Godot / build outputs
+project/.godot/
+project/bin/
+project/umoria_data/
+extension/build/
+extension/godot-cpp/

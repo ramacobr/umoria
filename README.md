@@ -94,6 +94,13 @@ Notes:
     and `UMORIA_SDL_SHOT_DIR` sets where screenshots are written.
 
 
+### 2.5D Godot 4 front end (prototype)
+
+A Godot 4 project with 2.5D pixel-art walls, parallax backgrounds, torch light
+and smooth movement, running the unchanged game engine as a GDExtension.
+See [godot/README.md](godot/README.md) for build instructions.
+
+
 ### Windows
 
 MinGW is used to provide GCC and GNU Binutils for compiling on the Windows platform.

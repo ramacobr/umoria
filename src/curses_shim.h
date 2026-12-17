@@ -63,3 +63,7 @@ int shimMvAddTile(int y, int x, int ch);
 // Returns 1 if a key was read, 0 if not, and -1 if the window was closed.
 int shimCheckForKeyPress(int microseconds);
 
+#ifdef UMORIA_GODOT
+// Ends the game thread without terminating the host process.
+[[noreturn]] void shimExitGameThread();
+#endif

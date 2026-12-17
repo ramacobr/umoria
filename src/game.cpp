@@ -6,6 +6,10 @@
 // Game initialization and maintenance related functions
 
 #include "headers.h"
+
+#ifdef UMORIA_GODOT
+#include "curses_shim.h"
+#endif
 #include "version.h"
 
 // holds the previous rnd state
@@ -323,7 +327,11 @@ bool getAllDirections(const char *prompt, int &direction) {
 void exitProgram() {
     flushInputBuffer();
     terminalRestore();
+#ifdef UMORIA_GODOT
+    shimExitGameThread(); // the game runs on a thread inside Godot: never exit() the host
+#else
     exit(0);
+#endif
 }
 
 // Abort the program with a message displayed on the terminal.
@@ -334,5 +342,9 @@ void abortProgram(const char *msg) {
     printf("Program was manually aborted with the message:\n");
     printf("%s\n", msg);
 
+#ifdef UMORIA_GODOT
+    shimExitGameThread();
+#else
     exit(0);
+#endif
 }
