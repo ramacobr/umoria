@@ -7,7 +7,10 @@
 
 // clang-format off
 
-#ifdef _WIN32
+#if defined(UMORIA_SDL) || defined(UMORIA_GODOT)
+  // Graphical front ends: a curses-compatible layer (SDL2 or Godot).
+  #include "curses_shim.h"
+#elif _WIN32
   // this is defined in Windows and also in ncurses
   #undef KEY_EVENT
   #ifdef _MSVC_LANG

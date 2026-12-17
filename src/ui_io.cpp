@@ -196,9 +196,16 @@ void panelPutTile(char ch, Coord_t coord) {
     coord.y -= dg.panel.row_prt;
     coord.x -= dg.panel.col_prt;
 
+#if defined(UMORIA_SDL) || defined(UMORIA_GODOT)
+    // Map tiles are drawn as sprites by the graphical front ends
+    if (shimMvAddTile(coord.y, coord.x, ch) == ERR) {
+        abort();
+    }
+#else
     if (mvaddch(coord.y, coord.x, ch) == ERR) {
         abort();
     }
+#endif
 }
 
 static Coord_t currentCursorPosition() {
@@ -521,7 +528,14 @@ void waitForContinueKey(int line_number) {
 // a certain point, sleep for a second. There would need to be a way of resetting
 // the count, with a call made for commands like run or rest.
 bool checkForNonBlockingKeyPress(int microseconds) {
-#ifdef _WIN32
+#if defined(UMORIA_SDL) || defined(UMORIA_GODOT)
+    int result = shimCheckForKeyPress(microseconds);
+    if (result < 0) {
+        eof_flag++;
+        return false;
+    }
+    return result > 0;
+#elif _WIN32
     (void) microseconds;
 
     // Ugly non-blocking read...Ugh! -MRC-

@@ -230,6 +230,19 @@ foreach (data_file ${data_files_to_update})
 endforeach ()
 
 
+#
+# Optional SDL2 graphical front end (pixel-art tiles).
+# Enable with: cmake -DUMORIA_SDL=ON ..
+#
+option(UMORIA_SDL "Build the SDL2 graphical (pixel-art tiles) front end instead of ncurses" OFF)
+if (UMORIA_SDL)
+    list(APPEND source_files
+        ${source_dir}/sdl_assets.h
+        ${source_dir}/curses_shim.h
+        ${source_dir}/sdl_curses.cpp
+    )
+endif ()
+
 # All of the game resource files
 set(resources ${data_files} ${support_files})
 
@@ -244,6 +257,19 @@ add_executable(umoria ${source_files} ${resources})
 if(MSVC)
     add_definitions(-Dssize_t=SSIZE_T)
 endif(MSVC)
+
+if (UMORIA_SDL)
+    message(STATUS "NOTE: Configuring SDL2 graphical front end...")
+    find_package(SDL2 REQUIRED)
+    target_compile_definitions(umoria PRIVATE UMORIA_SDL)
+    if (TARGET SDL2::SDL2)
+        target_link_libraries(umoria SDL2::SDL2)
+    else ()
+        target_include_directories(umoria PRIVATE ${SDL2_INCLUDE_DIRS})
+        target_link_libraries(umoria ${SDL2_LIBRARIES})
+    endif ()
+    return()
+endif ()
 
 # This is horrible, but needed bacause `find_package()` doesn't use the
 # include/lib inside the /mingw32 or /mingw64 directories, and with

@@ -68,6 +68,32 @@ game binary and data files, which can then be moved to any other location, such
 as the `home` directory.
 
 
+### Pixel-art graphical front end (SDL2, experimental)
+
+Instead of running in a terminal, Umoria can open its own window and draw the
+dungeon with 8x8 pixel-art tiles and a bitmap font. The game logic is unchanged:
+`src/sdl_curses.cpp` implements the small subset of curses used by
+`src/ui_io.cpp` on top of SDL2, and map cells written through `panelPutTile()`
+are drawn as sprites (see `src/sdl_assets.h`).
+
+Install SDL2 (macOS: `brew install sdl2`, Debian/Ubuntu: `apt install libsdl2-dev`)
+and build with the `UMORIA_SDL` option:
+
+    $ mkdir build-sdl && cd build-sdl
+    $ cmake -DUMORIA_SDL=ON ..
+    $ make
+    $ cd umoria && ./umoria
+
+Notes:
+
+  - The window can be resized; the image is scaled by whole numbers to keep pixels crisp.
+  - Arrow keys move like the numeric keypad; `F12` saves a screenshot (`umoria_shot_NN.bmp`).
+  - Monsters without a dedicated sprite are drawn as coloured letters.
+  - For automated testing, `UMORIA_SDL_KEYS` queues keys at start-up
+    (`{R}` Return, `{E}` Escape, `{^X}` Ctrl-X, `{S}` screenshot, `{Q}` close),
+    and `UMORIA_SDL_SHOT_DIR` sets where screenshots are written.
+
+
 ### Windows
 
 MinGW is used to provide GCC and GNU Binutils for compiling on the Windows platform.
