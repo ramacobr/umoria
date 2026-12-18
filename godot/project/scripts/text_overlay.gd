@@ -13,10 +13,13 @@ const CELL_W := 8
 const CELL_H := 15 # 24 rows * 15px = 360px, the UI height
 const SIDEBAR_COLS := 13
 
-const TEXT_COLOR := Color(0.87, 0.86, 0.92)
-const MESSAGE_COLOR := Color(1.0, 0.90, 0.62)
-const PANEL_COLOR := Color(0.04, 0.035, 0.07, 0.72)
-const BACKDROP_COLOR := Color(0.05, 0.045, 0.08, 0.95)
+# Dark oak panels with a brass trim, parchment-coloured text.
+const TEXT_COLOR := Color(0.93, 0.87, 0.74)
+const MESSAGE_COLOR := Color(1.0, 0.80, 0.42)
+const PANEL_COLOR := Color(0.10, 0.065, 0.045, 0.84)
+const BACKDROP_COLOR := Color(0.07, 0.045, 0.035, 0.97)
+const TRIM_COLOR := Color(0.55, 0.38, 0.17)
+const TRIM_DARK := Color(0.22, 0.13, 0.07)
 
 var text := PackedByteArray()
 var tiles := PackedByteArray()
@@ -58,9 +61,13 @@ func _is_text(i: int) -> bool:
 func _draw() -> void:
 	var map_mode := is_map_mode()
 	if map_mode:
-		draw_rect(Rect2(0, 0, SIDEBAR_COLS * CELL_W + 4, size.y), PANEL_COLOR)
+		var w := SIDEBAR_COLS * CELL_W + 4
+		draw_rect(Rect2(0, 0, w, size.y), PANEL_COLOR)
+		draw_rect(Rect2(w, 0, 1, size.y), TRIM_COLOR)
+		draw_rect(Rect2(w + 1, 0, 1, size.y), TRIM_DARK)
 	else:
 		draw_rect(Rect2(Vector2.ZERO, size), BACKDROP_COLOR)
+		_frame(Rect2(3, 3, size.x - 6, size.y - 6))
 
 	for row in ROWS:
 		var color := MESSAGE_COLOR if row == 0 else TEXT_COLOR
@@ -94,3 +101,17 @@ func _draw() -> void:
 		var on_map := i >= 0 and i < tiles.size() and tiles[i] != 0
 		if not (map_mode and on_map):
 			draw_rect(Rect2(cursor.x * CELL_W, cursor.y * CELL_H + 12, CELL_W, 1), Color.WHITE)
+
+
+# A double brass line with corner studs.
+func _frame(r: Rect2) -> void:
+	for k in 2:
+		var c := TRIM_COLOR if k == 0 else TRIM_DARK
+		var rr := r.grow(-k * 2)
+		draw_rect(Rect2(rr.position.x, rr.position.y, rr.size.x, 1), c)
+		draw_rect(Rect2(rr.position.x, rr.end.y - 1, rr.size.x, 1), c)
+		draw_rect(Rect2(rr.position.x, rr.position.y, 1, rr.size.y), c)
+		draw_rect(Rect2(rr.end.x - 1, rr.position.y, 1, rr.size.y), c)
+	for corner in [r.position, Vector2(r.end.x - 4, r.position.y), Vector2(r.position.x, r.end.y - 4), r.end - Vector2(4, 4)]:
+		draw_rect(Rect2(corner, Vector2(4, 4)), TRIM_COLOR)
+		draw_rect(Rect2(corner + Vector2(1, 1), Vector2(2, 2)), Color(0.95, 0.78, 0.40))

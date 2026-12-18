@@ -6,13 +6,15 @@
 # Every frame we poll for a new snapshot of the game state and turn it into a
 # pixel-art scene:
 #
-#   * the world is rendered into a 320x180 SubViewport, scaled x2 to the
-#     640x360 UI (itself scaled by whole numbers to the window): cheap and crisp
-#   * parallax layers of rock, crystals and fog sit behind the dungeon, so the
-#     background moves with the camera (and the fog drifts on its own)
-#   * walls are 2.5D (top face raised above a brick front face) and y-sorted
+#   * the world is rendered at 320x180 with 16x16 tiles and scaled x2 to the
+#     640x360 UI (itself scaled by whole numbers to the window): crisp, cheap
+#   * parallax layers of castle masonry, rising embers and smoke sit behind
+#     the dungeon, so the background moves with the camera
+#   * walls are 2.5D (top face raised above a block front face) and y-sorted
 #     with the creatures, so creatures walk behind walls
-#   * darkness and a flickering torch from one multiply-blended mask sprite
+#   * lighting is a light map rendered in its own small viewport (ambient
+#     darkness + lit rooms + flickering torch + wall candles) and multiplied
+#     over the world; flames get an additive warm halo, the screen a vignette
 #   * moves are turn based, but sprites slide between cells with short tweens
 #
 # Environment variables (testing / development):
@@ -26,30 +28,41 @@ extends Node
 const Art = preload("res://scripts/art.gd")
 const TextOverlay = preload("res://scripts/text_overlay.gd")
 
-const TILE := 8
+const TILE := Art.TILE
 const WORLD_SIZE := Vector2i(320, 180)
 const UI_SIZE := Vector2i(640, 360)
 const SPACE := 32
 
 const LIGHT_PERMANENT := 1
-const LIGHT_TEMPORARY := 2
 
-const DUNGEON_DARKNESS := Color(0.30, 0.28, 0.40)
-const TOWN_DAYLIGHT := Color(0.56, 0.54, 0.52)
+const DUNGEON_AMBIENT := Color(0.20, 0.22, 0.34) # cool blue shadows
+const TOWN_AMBIENT := Color(0.96, 0.90, 0.80)    # warm daylight
+const ROOM_LIGHT := Color(0.46, 0.37, 0.26)      # lit rooms (added to the ambient)
+const TORCH_LIGHT := Color(1.0, 0.68, 0.38)
+const CANDLE_LIGHT := Color(0.80, 0.48, 0.20)
+const TORCH_SCALE := 4.0
+const CANDLE_SCALE := 1.4
 
 var game: Object
 var overlay: Control
 var world_viewport: SubViewport
-var darkness: CanvasModulate
+var light_viewport: SubViewport
+var ambient: ColorRect
+var light_layer: TileMapLayer
+var lights_root: Node2D
+var glow_layer: CanvasLayer
+var torch_light: Sprite2D
+var player_glow: Sprite2D
 var floor_layer: TileMapLayer
 var object_layer: TileMapLayer
 var wall_layer: TileMapLayer
 var world: Node2D
 var player: Node2D
-var torch_mask: Sprite2D
 var camera: Camera2D
 
 var monsters := {} # monster id -> Node2D
+var decorations := {} # map index -> [node, flame, light, glow] of a wall candle
+var is_town := false
 var map_size := Vector2i.ZERO
 var depth := -1
 var known := PackedByteArray()      # remembered terrain per cell (Moria forgets dark corridors)
@@ -69,8 +82,16 @@ var trace_frames := 0
 
 
 func _ready() -> void:
+	process_priority = 100 # after the camera, so the light map follows it exactly
 	Art.init()
 	_build_world()
+	var vignette := TextureRect.new()
+	vignette.texture = Art.make_vignette(160, 90)
+	vignette.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	vignette.stretch_mode = TextureRect.STRETCH_SCALE
+	vignette.size = Vector2(UI_SIZE)
+	vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(vignette)
 	overlay = TextOverlay.new()
 	overlay.size = Vector2(UI_SIZE)
 	add_child(overlay)
@@ -95,8 +116,6 @@ func _ready() -> void:
 # --- scene construction -----------------------------------------------------------
 
 func _build_world() -> void:
-	# The world renders at 320x180 and the container doubles it to the UI size.
-	# (stretch_shrink would do the same, but offsets 2D lights in this renderer.)
 	var container := SubViewportContainer.new()
 	container.stretch = false
 	container.size = Vector2(WORLD_SIZE)
@@ -111,15 +130,11 @@ func _build_world() -> void:
 	world_viewport.snap_2d_vertices_to_pixel = true
 	container.add_child(world_viewport)
 
-	# Ambient tint (daylight in town; the torch mask handles the dungeon)
-	darkness = CanvasModulate.new()
-	darkness.color = Color.WHITE
-	world_viewport.add_child(darkness)
-
-	# Background: three parallax layers, from far to near.
-	_add_parallax(Art.make_cave_background(), Vector2(0.25, 0.25), Vector2(0, 0), Color(1.6, 1.6, 1.7))
-	_add_parallax(Art.make_crystal_layer(), Vector2(0.5, 0.5), Vector2(-2.0, 0.0), Color(2.2, 2.2, 2.2))
-	_add_parallax(Art.make_fog_layer(), Vector2(0.75, 0.75), Vector2(5.0, 1.5), Color(1.4, 1.4, 1.6))
+	# Background: three parallax layers, from far to near. They sit under the
+	# light map too, so they are tinted brighter to stay faintly visible.
+	_add_parallax(Art.make_castle_background(), Vector2(0.3, 0.3), Vector2.ZERO, Color(0.85, 0.82, 0.85))
+	_add_parallax(Art.make_ember_layer(), Vector2(0.55, 0.55), Vector2(3.0, -9.0), Color(3.0, 3.0, 3.0))
+	_add_parallax(Art.make_haze_layer(), Vector2(0.8, 0.8), Vector2(6.0, -1.5), Color(1.6, 1.6, 1.6))
 
 	floor_layer = TileMapLayer.new()
 	floor_layer.tile_set = Art.floor_tileset
@@ -129,7 +144,7 @@ func _build_world() -> void:
 	object_layer.tile_set = Art.object_tileset
 	world_viewport.add_child(object_layer)
 
-	# Walls and creatures share a y-sorted parent so creatures go behind walls.
+	# Walls, candles and creatures share a y-sorted parent so creatures go behind walls.
 	world = Node2D.new()
 	world.y_sort_enabled = true
 	world_viewport.add_child(world)
@@ -143,26 +158,17 @@ func _build_world() -> void:
 	player.visible = false
 	world.add_child(player)
 
-	# Torch light and darkness: one multiply-blended sprite following the player.
-	torch_mask = Sprite2D.new()
-	torch_mask.texture = Art.make_torch_mask(400, DUNGEON_DARKNESS)
-	torch_mask.z_index = 50
-	var multiply := CanvasItemMaterial.new()
-	multiply.blend_mode = CanvasItemMaterial.BLEND_MODE_MUL
-	torch_mask.material = multiply
-	world_viewport.add_child(torch_mask)
-
 	var embers := CPUParticles2D.new()
 	embers.texture = Art.pixel_texture
-	embers.amount = 6
-	embers.lifetime = 1.1
-	embers.position = Vector2(3, -5)
+	embers.amount = 8
+	embers.lifetime = 1.2
+	embers.position = Vector2(-6, -4)
 	embers.direction = Vector2(0, -1)
 	embers.spread = 30.0
-	embers.gravity = Vector2(0, -8)
-	embers.initial_velocity_min = 3.0
-	embers.initial_velocity_max = 8.0
-	embers.color_ramp = _gradient(Color(1.0, 0.75, 0.3, 1.0), Color(0.9, 0.3, 0.1, 0.0))
+	embers.gravity = Vector2(0, -10)
+	embers.initial_velocity_min = 4.0
+	embers.initial_velocity_max = 10.0
+	embers.color_ramp = _gradient(Color(1.0, 0.78, 0.35, 1.0), Color(0.9, 0.3, 0.1, 0.0))
 	player.add_child(embers)
 
 	camera = Camera2D.new()
@@ -173,18 +179,88 @@ func _build_world() -> void:
 	var dust := CPUParticles2D.new()
 	dust.texture = Art.pixel_texture
 	dust.amount = 36
-	dust.lifetime = 7.0
-	dust.preprocess = 7.0
+	dust.lifetime = 8.0
+	dust.preprocess = 8.0
 	dust.local_coords = false
 	dust.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
 	dust.emission_rect_extents = Vector2(180, 110)
-	dust.direction = Vector2(1, 0.3)
+	dust.direction = Vector2(1, -0.3)
 	dust.spread = 60.0
-	dust.gravity = Vector2(0.6, 0.4)
+	dust.gravity = Vector2(0.6, -0.4)
 	dust.initial_velocity_min = 1.0
-	dust.initial_velocity_max = 3.0
-	dust.color = Color(0.85, 0.85, 1.0, 0.35)
+	dust.initial_velocity_max = 4.0
+	dust.color = Color(1.0, 0.86, 0.62, 0.40)
 	camera.add_child(dust)
+
+	_build_lighting()
+
+
+# The light map: ambient colour + additive lights, rendered in its own
+# viewport with the world's camera transform and multiplied over the world.
+func _build_lighting() -> void:
+	light_viewport = SubViewport.new()
+	light_viewport.size = WORLD_SIZE
+	light_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	light_viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_NEAREST
+	light_viewport.snap_2d_transforms_to_pixel = true
+	add_child(light_viewport)
+
+	var ambient_layer := CanvasLayer.new()
+	ambient_layer.layer = -1
+	light_viewport.add_child(ambient_layer)
+	ambient = ColorRect.new()
+	ambient.size = Vector2(WORLD_SIZE)
+	ambient.color = DUNGEON_AMBIENT
+	ambient_layer.add_child(ambient)
+
+	light_layer = TileMapLayer.new()
+	light_layer.tile_set = Art.light_tileset
+	light_layer.material = _additive()
+	light_layer.modulate = ROOM_LIGHT
+	light_viewport.add_child(light_layer)
+
+	lights_root = Node2D.new()
+	light_viewport.add_child(lights_root)
+
+	torch_light = _light_sprite(TORCH_LIGHT, TORCH_SCALE)
+	light_viewport.add_child(torch_light)
+
+	var shade_layer := CanvasLayer.new()
+	shade_layer.layer = 1
+	world_viewport.add_child(shade_layer)
+	var shade := TextureRect.new()
+	shade.texture = light_viewport.get_texture()
+	shade.size = Vector2(WORLD_SIZE)
+	var multiply := CanvasItemMaterial.new()
+	multiply.blend_mode = CanvasItemMaterial.BLEND_MODE_MUL
+	shade.material = multiply
+	shade_layer.add_child(shade)
+
+	# Warm halos around flames, added on top of the lit scene.
+	glow_layer = CanvasLayer.new()
+	glow_layer.layer = 2
+	glow_layer.follow_viewport_enabled = true
+	world_viewport.add_child(glow_layer)
+	player_glow = Sprite2D.new()
+	player_glow.texture = Art.glow_texture
+	player_glow.material = _additive()
+	player_glow.scale = Vector2(1.3, 1.3)
+	glow_layer.add_child(player_glow)
+
+
+static func _additive() -> CanvasItemMaterial:
+	var mat := CanvasItemMaterial.new()
+	mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	return mat
+
+
+func _light_sprite(color: Color, scale: float) -> Sprite2D:
+	var sprite := Sprite2D.new()
+	sprite.texture = Art.light_texture
+	sprite.material = _additive()
+	sprite.modulate = color
+	sprite.scale = Vector2.ONE * scale
+	return sprite
 
 
 func _add_parallax(texture: Texture2D, scroll_scale: Vector2, autoscroll: Vector2, tint: Color) -> void:
@@ -212,12 +288,12 @@ func _make_entity(symbol: String) -> Node2D:
 	var node := Node2D.new()
 	var shadow := Sprite2D.new()
 	shadow.texture = Art.shadow_texture
-	shadow.position = Vector2(0, 3)
+	shadow.position = Vector2(0, 6)
 	node.add_child(shadow)
 	var body := Sprite2D.new()
 	body.name = "Body"
 	body.texture = Art.entity_texture(symbol)
-	body.position = Vector2(0, -1)
+	body.position = Vector2(0, -2)
 	node.add_child(body)
 	node.set_meta("phase", randf() * TAU)
 	return node
@@ -251,6 +327,7 @@ func _process(delta: float) -> void:
 	was_running = was_running or game.is_running()
 
 	_run_script()
+	light_viewport.canvas_transform = world_viewport.canvas_transform
 
 	if trace:
 		trace_us += Time.get_ticks_usec() - frame_start
@@ -266,16 +343,24 @@ func _animate(_delta: float) -> void:
 	for node in monsters.values():
 		_bob(node)
 	_bob(player)
-	# torch flicker: tiny scale jitter of the light mask, in whole pixels
-	var flicker := sin(anim_time * 9.0) * 0.012 + sin(anim_time * 23.0) * 0.008
-	torch_mask.scale = Vector2.ONE * (1.0 + flicker)
-	torch_mask.position = player.position.round()
+	# torch and candle flicker
+	var flicker := sin(anim_time * 9.0) * 0.03 + sin(anim_time * 23.0) * 0.02
+	torch_light.position = player.position.round()
+	torch_light.scale = Vector2.ONE * TORCH_SCALE * (1.0 + flicker)
+	player_glow.position = torch_light.position + Vector2(-6, -4)
+	player_glow.modulate.a = 0.35 + flicker * 2.0
+	for deco in decorations.values():
+		var phase: float = deco[0].get_meta("phase")
+		var f := sin(anim_time * 11.0 + phase) * 0.06 + sin(anim_time * 27.0 + phase * 2.0) * 0.04
+		deco[1].frame = int(anim_time * 7.0 + phase) % 2
+		deco[2].scale = Vector2.ONE * CANDLE_SCALE * (1.0 + f)
+		deco[3].modulate.a = 0.45 + f * 2.5
 
 
 func _bob(node: Node2D) -> void:
 	var body: Sprite2D = node.get_node("Body")
 	var phase: float = node.get_meta("phase", 0.0)
-	body.position.y = -1.0 - (1.0 if sin(anim_time * 3.0 + phase) > 0.55 else 0.0)
+	body.position.y = -2.0 - (1.0 if sin(anim_time * 3.0 + phase) > 0.55 else 0.0)
 
 
 func _apply_snapshot() -> void:
@@ -305,12 +390,19 @@ func _reset_level(size: Vector2i, level: int) -> void:
 	floor_layer.clear()
 	object_layer.clear()
 	wall_layer.clear()
+	light_layer.clear()
+	for deco in decorations.values():
+		for node in deco:
+			node.queue_free()
+	decorations.clear()
 	for node in monsters.values():
 		node.queue_free()
 	monsters.clear()
 	last_player = Vector2i(-1, -1)
-	darkness.color = TOWN_DAYLIGHT if level == 0 else Color.WHITE
-	torch_mask.visible = level != 0
+	is_town = level == 0
+	ambient.color = TOWN_AMBIENT if is_town else DUNGEON_AMBIENT
+	torch_light.visible = not is_town
+	player_glow.visible = not is_town
 	camera.limit_left = -TILE * 2
 	camera.limit_top = -TILE * 2
 	camera.limit_right = size.x * TILE + TILE * 2
@@ -325,8 +417,13 @@ static func _is_creature(c: int) -> bool:
 	return c == 64 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
 
 
+func _is_border(cell: Vector2i) -> bool:
+	return cell.x == 0 or cell.y == 0 or cell.x == map_size.x - 1 or cell.y == map_size.y - 1
+
+
 func _update_map(map: PackedByteArray, light: PackedByteArray) -> void:
 	var full := last_map.size() != map.size()
+	var walls_changed: Array[int] = []
 	for i in map.size():
 		var c := map[i]
 		var l := light[i]
@@ -343,23 +440,24 @@ func _update_map(map: PackedByteArray, light: PackedByteArray) -> void:
 			elif known[i] == 0:
 				known[i] = 46 # a creature or item stands on floor
 		var terrain := known[i]
-
-		var alt := Art.ALT_REMEMBERED
-		if visible:
-			if l & LIGHT_PERMANENT:
-				alt = Art.ALT_LIT_ROOM
-			elif l & LIGHT_TEMPORARY:
-				alt = Art.ALT_TORCH
+		var alt := Art.ALT_NORMAL if visible else Art.ALT_REMEMBERED
 
 		if terrain == 0:
 			floor_layer.erase_cell(cell)
 			wall_layer.erase_cell(cell)
 		elif _is_wall(terrain):
 			floor_layer.erase_cell(cell)
-			wall_layer.set_cell(cell, 0, Art.wall_coords(char(terrain), cell.x, cell.y), alt)
+			wall_layer.set_cell(cell, 0, Art.wall_coords(char(terrain), cell.x, cell.y, is_town, _is_border(cell)), alt)
+			walls_changed.append(i)
 		else:
 			wall_layer.erase_cell(cell)
-			floor_layer.set_cell(cell, 0, Art.floor_coords(cell.x, cell.y), alt)
+			floor_layer.set_cell(cell, 0, Art.floor_coords(cell.x, cell.y, is_town), alt)
+
+		# Permanently lit rooms light up the light map.
+		if visible and terrain != 0 and l & LIGHT_PERMANENT and not is_town:
+			light_layer.set_cell(cell, 0, Vector2i(1 if _is_wall(terrain) else 0, 0))
+		else:
+			light_layer.erase_cell(cell)
 
 		# Items and dungeon features (doors, stairs, traps, rubble)
 		var obj := c if visible else terrain
@@ -370,6 +468,46 @@ func _update_map(map: PackedByteArray, light: PackedByteArray) -> void:
 
 	last_map = map
 	last_light = light
+	for i in walls_changed:
+		_maybe_add_candle(i, light[i])
+
+
+# Lit rooms get candle sconces on some of the walls that face the room.
+func _maybe_add_candle(i: int, l: int) -> void:
+	if is_town or decorations.has(i) or (l & LIGHT_PERMANENT) == 0:
+		return
+	var below := i + map_size.x
+	if below >= known.size() or known[below] == 0 or _is_wall(known[below]):
+		return
+	var cell := Vector2i(i % map_size.x, i / map_size.x)
+	if Art.hash2(cell.x * 3 + 1, cell.y * 7) % 5 != 0:
+		return
+	var pos := _cell_center(cell) + Vector2(0, 1)
+	var node := Node2D.new()
+	node.position = pos
+	node.set_meta("phase", randf() * TAU)
+	var sconce := Sprite2D.new()
+	sconce.texture = Art.sconce_texture
+	sconce.centered = false
+	sconce.position = Vector2(-2, -3)
+	node.add_child(sconce)
+	var flame := Sprite2D.new()
+	flame.texture = Art.flame_texture
+	flame.hframes = 2
+	flame.centered = false
+	flame.position = Vector2(-1, -8)
+	node.add_child(flame)
+	world.add_child(node)
+	var light := _light_sprite(CANDLE_LIGHT, CANDLE_SCALE)
+	light.position = pos + Vector2(0, -6)
+	lights_root.add_child(light)
+	var glow := Sprite2D.new()
+	glow.texture = Art.glow_texture
+	glow.material = _additive()
+	glow.scale = Vector2(0.8, 0.8)
+	glow.position = pos + Vector2(0, -6)
+	glow_layer.add_child(glow)
+	decorations[i] = [node, flame, light, glow]
 
 
 func _move_entity(node: Node2D, cell: Vector2i) -> void:
@@ -465,6 +603,9 @@ func _save_screenshot() -> void:
 	var path := "%s/godot_shot_%02d.png" % [dir, shot_counter]
 	shot_counter += 1
 	get_viewport().get_texture().get_image().save_png(path)
+	if trace:
+		light_viewport.get_texture().get_image().save_png(path.replace(".png", "_light.png"))
+		print("[godot] player=%s canvas=%s light=%s" % [player.position, world_viewport.canvas_transform.origin, light_viewport.canvas_transform.origin])
 	print("Saved screenshot: ", path)
 
 

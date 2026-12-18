@@ -42,15 +42,19 @@ Home/End/PageUp/PageDown move (including diagonals); `F12` saves a screenshot.
   The game runs on its own thread and publishes snapshots (80x24 text screen,
   full map symbols and light flags, player, visible monsters with stable ids);
   GDScript only reads those snapshots, never live game data.
+* **Style** — warm, candle-lit medieval pixel art: 16x16 masonry, worn
+  flagstones with moss, grass, timber-framed houses with tiled roofs and lit
+  windows, outlined and top-lit sprites, a knight in a red tabard as the player.
 * **World** — rendered at 320x180 in a SubViewport and scaled x2 to a 640x360
   UI, which Godot scales by whole numbers to the window: crisp pixels, low cost.
-* **2.5D** — walls are 8x12 tiles (raised top face + brick front face) y-sorted
+* **2.5D** — walls are 16x24 tiles (raised top face + block front face) y-sorted
   together with creatures, so creatures can stand behind walls.
-* **Moving background** — three Parallax2D layers (rock, glowing crystals,
-  drifting fog) show through the unexplored parts of the dungeon.
-* **Light** — one multiply-blended sprite gives darkness plus a banded,
-  flickering torch around the player; lit rooms and remembered areas use tile
-  variants. Town levels get a daylight tint instead.
+* **Moving background** — three Parallax2D layers (castle masonry, rising
+  embers, drifting smoke) show through the unexplored parts of the dungeon.
+* **Light** — a light map rendered in its own small viewport (cool ambient
+  darkness, lit rooms, a banded flickering torch, candle sconces placed on the
+  walls of lit rooms) is multiplied over the world; flames get an additive warm
+  halo and the screen a stepped vignette. Town levels use warm daylight.
 * **Motion** — turn based, but the player and monsters slide between cells with
   short tweens; idle 1px bobbing, torch embers and floating dust particles.
 * **Text** — menus, inventory, stores and messages come from Umoria's own text
@@ -59,8 +63,8 @@ Home/End/PageUp/PageDown move (including diagonals); `F12` saves a screenshot.
   pixel strings as the SDL2 front end (`tools/gen_art_data.py` converts
   `src/sdl_assets.h` into `project/scripts/art_data.gd`) plus noise.
 
-Measured on an Apple M4: 120 fps (vsync), ~0.3 ms of script time per frame,
-~25 draw calls, 1.5–3 ms to apply a game update.
+Measured on an Apple M4: 120 fps (vsync), 0.4–0.8 ms of script time per frame,
+20–45 draw calls.
 
 ## Testing helpers
 
@@ -88,7 +92,8 @@ godot --path godot/project
 
 * One game per process (Umoria uses global state); quitting the game closes the app.
 * Spell bolts and other effects drawn only on the text screen are not shown in the world yet.
-* Monsters without dedicated art are drawn as outlined, coloured letters.
+* Monsters and items without dedicated 16x16 art are upscaled from the 8x8
+  sprites (Scale2x); monsters without any art are drawn as outlined letters.
 * Only macOS arm64 has been built and tested; Linux/Windows entries in
   `umoria.gdextension` are placeholders.
 * Exporting a release build would need the data files packaged outside the `.pck`.
